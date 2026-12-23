@@ -91,7 +91,7 @@ import {
   collectFoundationHealth,
   computePickHistoryFromD1,
   computePickStatsFromD1,
-  d1HasPickRows,
+  d1ReadsAreComplete,
   dualWriteOutcome,
   dualWritePick,
   joinRunnersToResults,
@@ -3741,7 +3741,7 @@ async function handlePickStats(request, env, origin) {
   const d1EngineFilter = (statsParams.get("engine") || "").toLowerCase();
   const d1DateFilter = statsParams.get("date") || null;
   try {
-    if (await d1HasPickRows(env)) {
+    if (await d1ReadsAreComplete(env)) {
       const d1Stats = await computePickStatsFromD1(env, {
         engineFilter: d1EngineFilter || null,
         dateFilter: d1DateFilter,
@@ -4040,7 +4040,7 @@ async function handlePickHistory(request, env, origin) {
   const engineFilter = (searchParams.get("engine") || "").toLowerCase();
   const limit = Math.min(parseInt(searchParams.get("limit"), 10) || 200, 500);
   try {
-    if (await d1HasPickRows(env)) {
+    if (await d1ReadsAreComplete(env)) {
       const d1History = await computePickHistoryFromD1(env, {
         engineFilter: engineFilter || null,
         limit,

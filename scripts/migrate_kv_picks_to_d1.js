@@ -40,14 +40,15 @@ function sqlNum(v) {
 }
 
 function pickId(rec) {
-  return `${rec.track}:${rec.date}:${rec.race}:${rec.engine}:${rec.pp}`;
+  return `${String(rec.track || '').toUpperCase()}:${rec.date}:${parseInt(rec.race, 10)}:${String(rec.engine || '').toLowerCase()}:${parseInt(rec.pp, 10)}`;
 }
 
 function main() {
   const args = parseArgs(process.argv);
   const dump = JSON.parse(fs.readFileSync(args.kvDump, 'utf8'));
   const records = Array.isArray(dump) ? dump : (dump.records || []);
-  const lines = ['BEGIN;'];
+  const pickLines = [];
+  const outcomeLines = [];
   let picks = 0, outcomes = 0;
   for (const rec of records) {
     const key = rec.key || rec.name;
@@ -55,22 +56,24 @@ function main() {
     if (!key) continue;
     if (key.startsWith('pick:')) {
       const id = pickId(value);
-      lines.push(`INSERT INTO picks (id, engine, track, date, race, pp, horse_name, bet_type, bet_tag, amount, score, prob, ml, device_id, partner_pp, partner_name, ts)
-        VALUES (${sqlStr(id)}, ${sqlStr(value.engine)}, ${sqlStr(value.track)}, ${sqlStr(value.date)}, ${sqlNum(value.race)}, ${sqlNum(value.pp)}, ${sqlStr(value.horseName)}, ${sqlStr(value.betType || 'Win')}, ${sqlStr(value.betTag || 'manual')}, ${sqlNum(value.amount || 2)}, ${sqlNum(value.score)}, ${sqlNum(value.prob)}, ${sqlStr(value.ml)}, ${sqlStr(value.deviceId)}, ${sqlNum(value.partnerPp)}, ${sqlStr(value.partnerName)}, ${sqlStr(value.ts || new Date().toISOString())})
+      pickLines.push(`INSERT INTO picks (id, engine, track, date, race, pp, horse_name, bet_type, bet_tag, amount, score, prob, ml, device_id, partner_pp, partner_name, ts)
+        VALUES (${sqlStr(id)}, ${sqlStr(String(value.engine || '').toLowerCase())}, ${sqlStr(String(value.track || '').toUpperCase())}, ${sqlStr(value.date)}, ${sqlNum(value.race)}, ${sqlNum(value.pp)}, ${sqlStr(value.horseName)}, ${sqlStr(value.betType || 'Win')}, ${sqlStr(value.betTag || 'manual')}, ${sqlNum(value.amount || 2)}, ${sqlNum(value.score)}, ${sqlNum(value.prob)}, ${sqlStr(value.ml)}, ${sqlStr(value.deviceId)}, ${sqlNum(value.partnerPp)}, ${sqlStr(value.partnerName)}, ${sqlStr(value.ts || new Date().toISOString())})
         ON CONFLICT(id) DO NOTHING;`);
       picks++;
     } else if (key.startsWith('outcome:')) {
       const id = pickId(value);
       const won = typeof value.won === 'boolean' ? (value.won ? 1 : 0) : 'NULL';
-      lines.push(`INSERT INTO outcomes (pick_id, engine, track, date, race, pp, position, payout, won, bet_type, settled_at)
-        VALUES (${sqlStr(id)}, ${sqlStr(value.engine)}, ${sqlStr(value.track)}, ${sqlStr(value.date)}, ${sqlNum(value.race)}, ${sqlNum(value.pp)}, ${sqlNum(value.position)}, ${sqlNum(value.payout || 0)}, ${won}, ${sqlStr(value.betType)}, ${sqlStr(value.settledAt || new Date().toISOString())})
+      outcomeLines.push(`INSERT INTO outcomes (pick_id, engine, track, date, race, pp, position, payout, won, bet_type, settled_at)
+        VALUES (${sqlStr(id)}, ${sqlStr(String(value.engine || '').toLowerCase())}, ${sqlStr(String(value.track || '').toUpperCase())}, ${sqlStr(value.date)}, ${sqlNum(value.race)}, ${sqlNum(value.pp)}, ${sqlNum(value.position)}, ${sqlNum(value.payout || 0)}, ${won}, ${sqlStr(value.betType)}, ${sqlStr(value.settledAt || new Date().toISOString())})
         ON CONFLICT(pick_id) DO NOTHING;`);
       outcomes++;
     }
   }
-  lines.push('COMMIT;');
+  const lines = ['BEGIN;', ...pickLines, ...outcomeLines, 'COMMIT;'];
   fs.writeFileSync(args.outFile, lines.join('\n') + '\n');
   console.log(`Wrote ${args.outFile} (${picks} picks, ${outcomes} outcomes)`);
 }
 
-main();
+if (require.main === module) main();
+
+module.exports = { pickId, parseArgs };

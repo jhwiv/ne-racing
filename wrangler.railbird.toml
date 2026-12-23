@@ -17,6 +17,8 @@ DATA_SOURCE = "free"
 DEFAULT_TRACK = "SAR"
 ALLOWED_ORIGIN = "https://railbirdai.com"
 RAILBIRD_FOUNDATION = "2027"
+# Keep D1 reads off until KV history has been backfilled and counted.
+RAILBIRD_D1_READS = "0"
 
 [[kv_namespaces]]
 binding = "FEEDBACK_LOG"
@@ -57,14 +59,13 @@ bucket_name = "railbird-entries"
 [observability]
 enabled = true
 
-# Cron triggers are declared so the dedicated Worker can take over warming,
-# settlement, and runner archival at cutover. Leave this Worker undeployed
-# (or deploy without enabling production traffic) until the shared
-# cloudflare-worker crons are turned off, otherwise both Workers would write
-# the same KV/R2/D1 bindings.
-[triggers]
-crons = [
-  "*/5 13-22 * * *",
-  "0 23 * * *",
-  "0 11 * * *",
-]
+# No cron triggers during side-by-side testing. The shared cloudflare-worker
+# already warms, archives, and will keep writing the shared KV/R2/D1 bindings.
+# Add the production cron block only at cutover, after those shared crons are
+# turned off:
+# [triggers]
+# crons = [
+#   "*/5 13-22 * * *",
+#   "0 23 * * *",
+#   "0 11 * * *",
+# ]

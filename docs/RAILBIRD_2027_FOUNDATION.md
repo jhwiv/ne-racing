@@ -16,7 +16,8 @@ does **not** modify `wrangler.toml` / the shared `cloudflare-worker`.
 - `migrations/0001_railbird_2027_foundation.sql` — `picks`, `outcomes`,
   `race_runners`, `race_results`.
 - Dual-write from `/api/picks/log` and `/api/picks/settle`; `/api/picks/stats`
-  uses SQL `GROUP BY` when D1 has rows.
+  uses SQL `GROUP BY` only after D1 holds at least as many picks as KV, or
+  after `RAILBIRD_D1_READS=1`.
 - Idempotent `POST /api/picks/auto-settle` from `RACE_HISTORY` / D1 results.
 - Immutable `entries/{TRACK}-{DATE}-{timestamp}.json` snapshots when a warm
   contains runners; runnerless payloads no longer clobber a runner-bearing
@@ -24,9 +25,12 @@ does **not** modify `wrangler.toml` / the shared `cloudflare-worker`.
 - `/health` and `/api/status` report unsettled picks older than 24h and
   completed cards with official results but zero archived runners.
 - `packages/scoring` is the canonical scoring module.
-- `workerBaseUrl()` accepts `?workerUrl=`, `settings.workerUrl`, or
-  `window.RAILBIRD_WORKER_URL`. Default remains the current production Worker
-  until cutover.
+- `workerBaseUrl()` accepts an allowlisted `?workerUrl=` for
+  `railbird-api.jhwiv-online.workers.dev` (plus localhost), and that override
+  is used by entries, results, picks, and analytics traffic. Default remains
+  the current production Worker until cutover.
+- `wrangler.railbird.toml` ships with **no cron triggers** so a side-by-side
+  deploy cannot double-write the shared KV/R2/D1 bindings.
 - `app.html` is still referenced by tests and Pages, so it stays and is kept
   in scoring/version sync with `index.html`.
 

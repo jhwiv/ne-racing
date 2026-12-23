@@ -18,7 +18,7 @@ html,body{background:#F8F4EA;margin:0;color:#1E2A36}
 </style>
 <script>
 // App version — bump on every deploy (must match version.json)
-var NE_APP_VERSION = '20261223-v2.50.0-railbird-api-foundation';
+var NE_APP_VERSION = '20261223-v2.50.1-railbird-reviewfix';
 // v2.38.6: tag <html> with data-ios for status-bar safe-area handling.
 (function(){
   try {
@@ -32,14 +32,54 @@ var NE_APP_VERSION = '20261223-v2.50.0-railbird-api-foundation';
   } catch(e){}
 })();
 // Human-readable release tag surfaced in Settings > App Info and Export label
-var RAILBIRD_VERSION = 'v2.50.0-railbird-api-foundation';
-// Capture ?workerUrl= before service-worker / version rewrites drop the query.
+var RAILBIRD_VERSION = 'v2.50.1-railbird-reviewfix';
+// Allowlisted Worker override for side-by-side railbird-api testing.
+// Query/session overrides may only target known Railbird Worker hosts so a
+// crafted link cannot send beta tokens or device pings to a third party.
 (function(){
-  try {
-    var sp = new URLSearchParams(location.search || '');
-    var q = sp.get('workerUrl') || sp.get('worker');
-    if (q && /^https?:\/\//.test(q)) sessionStorage.setItem('railbirdWorkerUrl', String(q).replace(/\/$/, ''));
-  } catch (e) {}
+  var DEFAULT = 'https://cloudflare-worker.jhwiv-online.workers.dev';
+  function allowed(raw) {
+    try {
+      var u = new URL(String(raw));
+      var host = u.hostname.toLowerCase();
+      var httpsOk = u.protocol === 'https:' && (
+        host === 'cloudflare-worker.jhwiv-online.workers.dev' ||
+        host === 'railbird-api.jhwiv-online.workers.dev'
+      );
+      var localOk = (u.protocol === 'http:' || u.protocol === 'https:') &&
+        (host === 'localhost' || host === '127.0.0.1');
+      if (!httpsOk && !localOk) return null;
+      return u.origin;
+    } catch (e) { return null; }
+  }
+  function capture() {
+    try {
+      var sp = new URLSearchParams(location.search || '');
+      var q = sp.get('workerUrl') || sp.get('worker');
+      var cleaned = allowed(q);
+      if (cleaned) sessionStorage.setItem('railbirdWorkerUrl', cleaned);
+    } catch (e) {}
+  }
+  capture();
+  window.railbirdAllowedWorkerUrl = allowed;
+  window.railbirdWorkerBaseUrl = function() {
+    capture();
+    try {
+      var cached = allowed(sessionStorage.getItem('railbirdWorkerUrl'));
+      if (cached) return cached;
+    } catch (e) {}
+    try {
+      var s = JSON.parse(localStorage.getItem('racing2026') || '{}');
+      var w = s && s.settings && s.settings.workerUrl;
+      if (w && /^https?:\/\//.test(w)) return String(w).replace(/\/$/, '');
+    } catch (e) {}
+    try {
+      if (typeof window.RAILBIRD_WORKER_URL === 'string' && /^https?:\/\//.test(window.RAILBIRD_WORKER_URL)) {
+        return window.RAILBIRD_WORKER_URL.replace(/\/$/, '');
+      }
+    } catch (e) {}
+    return DEFAULT;
+  };
 })();
 
 /* ===========================================================
@@ -10102,29 +10142,7 @@ tr.sar-barn-row > td:first-child { box-shadow: inset 3px 0 0 var(--msp-brass) !i
   // Worker base URL — mirror logic from the admin block (kept self-contained
   // here because the gate runs before the admin script is parsed).
   function workerBaseUrl() {
-    try {
-      var sp = new URLSearchParams(window.location.search);
-      var q = sp.get('workerUrl') || sp.get('worker');
-      if (q && /^https?:\/\//.test(q)) {
-        var cleaned = String(q).replace(/\/$/, '');
-        try { sessionStorage.setItem('railbirdWorkerUrl', cleaned); } catch (_) {}
-        return cleaned;
-      }
-    } catch (_) {}
-    try {
-      var cached = sessionStorage.getItem('railbirdWorkerUrl');
-      if (cached && /^https?:\/\//.test(cached)) return cached;
-    } catch (_) {}
-    try {
-      var s = JSON.parse(localStorage.getItem('racing2026') || '{}');
-      var w = s && s.settings && s.settings.workerUrl;
-      if (w && /^https?:\/\//.test(w)) return String(w).replace(/\/$/, '');
-    } catch (_) {}
-    try {
-      if (typeof window.RAILBIRD_WORKER_URL === 'string' && /^https?:\/\//.test(window.RAILBIRD_WORKER_URL)) {
-        return window.RAILBIRD_WORKER_URL.replace(/\/$/, '');
-      }
-    } catch (_) {}
+    if (typeof window.railbirdWorkerBaseUrl === 'function') return window.railbirdWorkerBaseUrl();
     return 'https://cloudflare-worker.jhwiv-online.workers.dev';
   }
 
@@ -12375,29 +12393,7 @@ tr.sar-barn-row > td:first-child { box-shadow: inset 3px 0 0 var(--msp-brass) !i
 
   // ---- Boot ping (fire-and-forget) -----------------------------------
   function workerBaseUrl() {
-    try {
-      var sp = new URLSearchParams(window.location.search);
-      var q = sp.get('workerUrl') || sp.get('worker');
-      if (q && /^https?:\/\//.test(q)) {
-        var cleaned = String(q).replace(/\/$/, '');
-        try { sessionStorage.setItem('railbirdWorkerUrl', cleaned); } catch (_) {}
-        return cleaned;
-      }
-    } catch (_) {}
-    try {
-      var cached = sessionStorage.getItem('railbirdWorkerUrl');
-      if (cached && /^https?:\/\//.test(cached)) return cached;
-    } catch (_) {}
-    try {
-      var s = JSON.parse(localStorage.getItem('racing2026') || '{}');
-      var w = s && s.settings && s.settings.workerUrl;
-      if (w && /^https?:\/\//.test(w)) return String(w).replace(/\/$/, '');
-    } catch (_) {}
-    try {
-      if (typeof window.RAILBIRD_WORKER_URL === 'string' && /^https?:\/\//.test(window.RAILBIRD_WORKER_URL)) {
-        return window.RAILBIRD_WORKER_URL.replace(/\/$/, '');
-      }
-    } catch (_) {}
+    if (typeof window.railbirdWorkerBaseUrl === 'function') return window.railbirdWorkerBaseUrl();
     return 'https://cloudflare-worker.jhwiv-online.workers.dev';
   }
   function uaShort() {
@@ -13765,7 +13761,7 @@ function renderSearchTrackStatus(data) {
 async function fetchTrackStatus(code, date, timeoutMs) {
   try {
     var store = getStore();
-    var workerUrl = store && store.settings.workerUrl;
+    var workerUrl = (typeof railbirdWorkerBaseUrl === 'function') ? railbirdWorkerBaseUrl() : (store && store.settings.workerUrl);
     if (!workerUrl) return null;
     var ac = (typeof AbortController !== 'undefined') ? new AbortController() : null;
     var to = ac ? setTimeout(function(){ try { ac.abort(); } catch(_){} }, timeoutMs || 8000) : null;
@@ -14028,7 +14024,7 @@ function isTrackActive(code) {
 
 function hasValidWorkerUrl() {
   const store = getStore();
-  const url = store && store.settings.workerUrl;
+  const url = (typeof railbirdWorkerBaseUrl === 'function') ? railbirdWorkerBaseUrl() : (store && store.settings.workerUrl);
   return url && url !== '' && url !== 'https://your-worker.workers.dev';
 }
 
@@ -18361,7 +18357,7 @@ function _engineAccuracyMarkSent(storageKey, cacheKey) {
 function logPickToEngine(pickTag, entry) {
   if (!entry || !entry.race || !entry.horse) return;
   var store = getStore();
-  var workerUrl = store && store.settings.workerUrl;
+  var workerUrl = (typeof railbirdWorkerBaseUrl === 'function') ? railbirdWorkerBaseUrl() : (store && store.settings.workerUrl);
   if (!workerUrl) return;
   var engine = (window.RailbirdEngine && window.RailbirdEngine.currentEngine) ? window.RailbirdEngine.currentEngine() : 'v1';
   var track = getActiveTrack();
@@ -18411,7 +18407,7 @@ function logTicketPicksToEngine(bestBet, valuePlays, actionBets) {
 function settleEnginePicksForRace(raceNum, raceResult) {
   if (!raceResult || !raceResult.results || !raceResult.results.length) return;
   var store = getStore();
-  var workerUrl = store && store.settings.workerUrl;
+  var workerUrl = (typeof railbirdWorkerBaseUrl === 'function') ? railbirdWorkerBaseUrl() : (store && store.settings.workerUrl);
   if (!workerUrl) return;
   var track = getActiveTrack();
   var date = loadedRaceDate || getTodayStr();
@@ -19848,7 +19844,7 @@ function refreshEngineAccuracy() {
   var body = el('engine-accuracy-body');
   if (!body) return;
   var store = getStore();
-  var workerUrl = store && store.settings.workerUrl;
+  var workerUrl = (typeof railbirdWorkerBaseUrl === 'function') ? railbirdWorkerBaseUrl() : (store && store.settings.workerUrl);
   if (!workerUrl) {
     body.innerHTML = '<p class="text-muted text-sm">Set a Worker URL in Settings to enable this.</p>';
     return;
@@ -19915,7 +19911,7 @@ function renderAnalyticsAccuracy() {
   var body = el('analytics-accuracy-body');
   if (!body) return;
   var store = getStore();
-  var workerUrl = store && store.settings.workerUrl;
+  var workerUrl = (typeof railbirdWorkerBaseUrl === 'function') ? railbirdWorkerBaseUrl() : (store && store.settings.workerUrl);
   if (!workerUrl) {
     body.innerHTML = '<p class="text-muted text-sm">Set a Worker URL in Settings to enable this.</p>';
     return;
@@ -20427,7 +20423,7 @@ function fetchAnalyticsPickHistory() {
   var moreBtn = el('analytics-pick-history-more');
   if (!summaryEl || !listEl) return;
   var store = getStore();
-  var workerUrl = store && store.settings.workerUrl;
+  var workerUrl = (typeof railbirdWorkerBaseUrl === 'function') ? railbirdWorkerBaseUrl() : (store && store.settings.workerUrl);
   if (!workerUrl) {
     summaryEl.innerHTML = '<p class="text-muted text-sm">Set a Worker URL in Settings to enable this.</p>';
     return;
@@ -20494,7 +20490,7 @@ function renderAnalyticsHistory() {
   var container = el('analytics-history-dates');
   if (!container) return;
   var store = getStore();
-  var workerUrl = store && store.settings.workerUrl;
+  var workerUrl = (typeof railbirdWorkerBaseUrl === 'function') ? railbirdWorkerBaseUrl() : (store && store.settings.workerUrl);
   if (!workerUrl) {
     container.innerHTML = '<p class="text-muted text-sm">Set a Worker URL in Settings to enable this.</p>';
     return;
@@ -20524,7 +20520,7 @@ function renderAnalyticsHistoryDetail(date) {
   var detail = el('analytics-history-detail');
   if (!detail) return;
   var store = getStore();
-  var workerUrl = store && store.settings.workerUrl;
+  var workerUrl = (typeof railbirdWorkerBaseUrl === 'function') ? railbirdWorkerBaseUrl() : (store && store.settings.workerUrl);
   if (!workerUrl) return;
   var code = getActiveTrack();
   detail.innerHTML = '<p class="text-muted text-sm">Loading ' + escHtml(date) + '…</p>';
@@ -21344,7 +21340,7 @@ async function probeTrackAvailability() {
   const sel = el('settings-track');
   if (!sel) return;
   const store = getStore();
-  const workerUrl = store && store.settings.workerUrl;
+  const workerUrl = (typeof railbirdWorkerBaseUrl === 'function') ? railbirdWorkerBaseUrl() : (store && store.settings.workerUrl);
   const today = getTodayStr();
   // v2.24.0 Saratoga-only lock: only probe enabled tracks to avoid hitting the
   // worker for tracks the user has no live-data subscription for.
@@ -21407,7 +21403,7 @@ async function renderDataSourceDiagnostic(force) {
   var box = el('data-source-diag');
   if (!box) return;
   var store = getStore();
-  var workerUrl = store && store.settings && store.settings.workerUrl;
+  var workerUrl = (typeof railbirdWorkerBaseUrl === 'function') ? railbirdWorkerBaseUrl() : (store && store.settings && store.settings.workerUrl);
   if (!workerUrl) {
     box.innerHTML = '<span style="color:#f59e0b">Worker URL not set.</span> Enter your Cloudflare Worker URL above to enable diagnostics.';
     return;
@@ -21531,7 +21527,7 @@ async function submitFeedback() {
   var email = '';
   // Build base URL from store settings (same as data calls)
   var s = (typeof getStore === 'function') ? getStore() : null;
-  var base = (s && s.settings && s.settings.workerUrl) ? s.settings.workerUrl : DEFAULT_WORKER_URL;
+  var base = (typeof railbirdWorkerBaseUrl === 'function') ? railbirdWorkerBaseUrl() : ((s && s.settings && s.settings.workerUrl) ? s.settings.workerUrl : DEFAULT_WORKER_URL);
   base = base.replace(/\/$/, '');
   var page = '';
   try { page = (document.querySelector('.tab-btn.active') || {}).innerText || ''; } catch(e){}
@@ -21723,7 +21719,7 @@ const STATIC_ENTRIES_BASE = 'https://jhwiv.github.io/ne-racing/data';
 
 function getEntriesUrl(code, date) {
   const store = getStore();
-  const workerUrl = store && store.settings.workerUrl;
+  const workerUrl = (typeof railbirdWorkerBaseUrl === 'function') ? railbirdWorkerBaseUrl() : (store && store.settings.workerUrl);
   const cb = '&_t=' + Date.now();
   if (workerUrl) return `${workerUrl}/api/entries?track=${code}&date=${date}${cb}`;
   // Fallback: static JSON from GitHub Pages (cache-bust to prevent CDN staleness)
@@ -21732,7 +21728,7 @@ function getEntriesUrl(code, date) {
 
 function getScratchesUrl(code, date) {
   const store = getStore();
-  const workerUrl = store && store.settings.workerUrl;
+  const workerUrl = (typeof railbirdWorkerBaseUrl === 'function') ? railbirdWorkerBaseUrl() : (store && store.settings.workerUrl);
   if (workerUrl) return `${workerUrl}/api/scratches?track=${code}&date=${date}&_t=${Date.now()}`;
   return null; // No free scratches without Worker (CORS blocks Equibase from browser)
 }
@@ -21768,7 +21764,7 @@ function startLivePolling() {
   livePollingInterval = setInterval(fetchLiveEntries, 5 * 60 * 1000);
   // Scratches only if Worker URL is configured
   const store = getStore();
-  if (store && store.settings.workerUrl) {
+  if ((typeof railbirdWorkerBaseUrl === 'function' && railbirdWorkerBaseUrl()) || (store && store.settings.workerUrl)) {
     scratchPollingInterval = setInterval(fetchLiveScratches, 60 * 1000);
     fetchLiveScratches();
   }
@@ -21826,7 +21822,7 @@ function startOddsPolling() {
 /** Fetch live odds for all races from the worker */
 async function fetchLiveOdds() {
   const store = getStore();
-  const workerUrl = store && store.settings.workerUrl;
+  const workerUrl = (typeof railbirdWorkerBaseUrl === 'function') ? railbirdWorkerBaseUrl() : (store && store.settings.workerUrl);
   if (!workerUrl) return;
 
   const code = getActiveTrack();
@@ -22313,7 +22309,7 @@ async function tryFetchEntries(code, date) {
       if (!res.ok) return { ok:false, reason: 'http_' + res.status };
       var json = await res.json();
       var store = getStore();
-      var hasWorker = store && store.settings.workerUrl;
+      var hasWorker = (typeof railbirdWorkerBaseUrl === 'function') ? railbirdWorkerBaseUrl() : (store && store.settings.workerUrl);
       var races = hasWorker ? transformWorkerEntries(json) : transformStaticEntries(json);
       if (!races.length) return { ok:false, reason:'empty' };
       return { ok:true, value: { races: races, date: date, isToday: date === getTodayStr() } };
@@ -22331,7 +22327,7 @@ async function tryFetchEntries(code, date) {
   // here just means "no fallback available" — caller should ignore.
   async function attemptR2(timeoutMs) {
     var store = getStore();
-    var workerUrl = store && store.settings && store.settings.workerUrl;
+    var workerUrl = (typeof railbirdWorkerBaseUrl === 'function') ? railbirdWorkerBaseUrl() : (store && store.settings && store.settings.workerUrl);
     if (!workerUrl) return { ok:false, reason:'no_worker' };
     var r2Url = workerUrl + '/api/entries/r2?track=' + encodeURIComponent(code)
       + '&date=' + encodeURIComponent(date) + '&_t=' + Date.now();
@@ -22649,7 +22645,7 @@ async function fetchLiveEntries() {
 async function fetchExpertPicksForCard(code, date) {
   try {
     var store = getStore();
-    var workerUrl = store && store.settings.workerUrl;
+    var workerUrl = (typeof railbirdWorkerBaseUrl === 'function') ? railbirdWorkerBaseUrl() : (store && store.settings.workerUrl);
     if (!workerUrl) return;
     var res = await fetch(workerUrl + '/api/expert-picks?track=' + code + '&date=' + date + '&_t=' + Date.now(), { cache: 'no-store' });
     if (!res.ok) return;
@@ -23120,7 +23116,7 @@ async function fetchLiveResults(isManual) {
     return;
   }
   var store = getStore();
-  var workerUrl = store && store.settings.workerUrl;
+  var workerUrl = (typeof railbirdWorkerBaseUrl === 'function') ? railbirdWorkerBaseUrl() : (store && store.settings.workerUrl);
   if (!workerUrl) { showToast('Live results require a Worker URL. Check Settings.', 'danger', 4000); return; }
   var code = getActiveTrack();
   var today = getTodayStr();
@@ -26585,7 +26581,7 @@ document.addEventListener('keydown', e => {
       var today = trk_todayStr();
       if (HERO_CACHE && HERO_CACHE.date === today) return HERO_CACHE.status;
       var store = (typeof getStore === 'function') ? getStore() : null;
-      var workerUrl = store && store.settings && store.settings.workerUrl;
+      var workerUrl = (typeof railbirdWorkerBaseUrl === 'function') ? railbirdWorkerBaseUrl() : (store && store.settings && store.settings.workerUrl);
       // v2.24.0: only probe enabled tracks (Saratoga-only lock).
       var codes = trk_enabledCodes();
       var status = {};
@@ -27474,7 +27470,7 @@ document.addEventListener('keydown', e => {
         if (notesSec) card.insertBefore(slot, notesSec); else card.appendChild(slot);
 
         var s = getBarnStoreSafe();
-        var base = (s && s.settings && s.settings.workerUrl) ? s.settings.workerUrl : DEFAULT_WORKER_URL;
+        var base = (typeof railbirdWorkerBaseUrl === 'function') ? railbirdWorkerBaseUrl() : ((s && s.settings && s.settings.workerUrl) ? s.settings.workerUrl : DEFAULT_WORKER_URL);
         var url = base.replace(/\/$/, '') + '/api/d1/horse-stats/' + encodeURIComponent(h.name) + '?limit=20';
         fetch(url, { method: 'GET', credentials: 'omit' })
           .then(function(r){ return r.ok ? r.json() : null; })

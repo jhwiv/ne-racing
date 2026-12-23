@@ -35,6 +35,10 @@ jobs:
             exit 1
           fi
           grep -q 'name = "railbird-api"' wrangler.railbird.toml
+          if grep -q '^\[triggers\]' wrangler.railbird.toml; then
+            echo "Side-by-side railbird-api deploys must not register cron triggers."
+            exit 1
+          fi
 
       - name: Deploy railbird-api
         uses: cloudflare/wrangler-action@v3

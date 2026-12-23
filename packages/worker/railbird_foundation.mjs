@@ -258,6 +258,23 @@ export async function d1HasPickRows(env) {
   return !!(row && row.n > 0);
 }
 
+async function kvPickCount(env) {
+  if (!env.ENGINE_ACCURACY) return 0;
+  const listed = await env.ENGINE_ACCURACY.list({ prefix: 'pick:', limit: 1000 });
+  return ((listed && listed.keys) || []).length;
+}
+
+// D1 is the stats/history source only after it holds at least as many picks
+// as KV. A single dual-written row must not hide the still-live KV history
+// during side-by-side testing or after a partial backfill.
+export async function d1ReadsAreComplete(env) {
+  if (!(await d1HasPickRows(env))) return false;
+  if (String(env.RAILBIRD_D1_READS || '') === '1') return true;
+  const d1 = await env.RAILBIRD_DB.prepare('SELECT COUNT(*) AS n FROM picks').first();
+  const kv = await kvPickCount(env);
+  return ((d1 && d1.n) || 0) >= kv;
+}
+
 export async function computePickStatsFromD1(env, { engineFilter, dateFilter } = {}) {
   if (!(await d1Ready(env))) return null;
 
@@ -549,8 +566,37 @@ export async function loadLatestPreRaceSnapshot(env, track, date) {
   return null;
 }
 
+async function cardHasOfficialResults(env, track, date) {
+  const t = String(track).toUpperCase();
+  if (await d1Ready(env)) {
+    const row = await env.RAILBIRD_DB.prepare(
+      'SELECT COUNT(*) AS n FROM race_results WHERE track = ? AND date = ? AND official = 1'
+    ).bind(t, date).first();
+    if (row && row.n > 0) return true;
+  }
+  if (env.RACE_HISTORY) {
+    const body = await env.RACE_HISTORY.get(`race:${t}:${date}`, 'json');
+    if (body && Array.isArray(body.races) && body.races.some((r) => r && r.official)) return true;
+  }
+  return false;
+}
+
+async function raceRunnerCount(env, track, date) {
+  if (!(await d1Ready(env))) return 0;
+  const row = await env.RAILBIRD_DB.prepare(
+    'SELECT COUNT(*) AS n FROM race_runners WHERE track = ? AND date = ?'
+  ).bind(String(track).toUpperCase(), date).first();
+  return (row && row.n) || 0;
+}
+
 export async function persistRaceRunners(env, track, date, snapshotKey, body) {
   if (!(await d1Ready(env))) return 0;
+  // Once official results exist and a pre-race field is already stored, later
+  // warms must not replace that field. Immutable R2 snapshots still record
+  // the later payload for audit.
+  if (await cardHasOfficialResults(env, track, date) && (await raceRunnerCount(env, track, date)) > 0) {
+    return raceRunnerCount(env, track, date);
+  }
   const runners = raceRunnersFromEntries(body);
   const snapshotTs = new Date().toISOString();
   for (const r of runners) {
@@ -614,7 +660,9 @@ export async function persistRaceResults(env, track, date, body) {
 }
 
 export async function joinRunnersToResults(env, track, date) {
-  const snapshot = await loadLatestPreRaceSnapshot(env, track, date);
+  const alreadyFrozen = (await cardHasOfficialResults(env, track, date))
+    && (await raceRunnerCount(env, track, date)) > 0;
+  const snapshot = alreadyFrozen ? null : await loadLatestPreRaceSnapshot(env, track, date);
   if (snapshot) {
     await persistRaceRunners(env, track, date, snapshot.key, snapshot.body);
   }
@@ -646,13 +694,21 @@ export async function joinRunnersToResults(env, track, date) {
 }
 
 async function loadLoggedPicks(env, track, date) {
-  const picks = [];
-  if (await d1HasPickRows(env)) {
+  const byId = new Map();
+  const t = String(track).toUpperCase();
+  if (env.ENGINE_ACCURACY) {
+    const listed = await env.ENGINE_ACCURACY.list({ prefix: `pick:${t}:${date}:`, limit: 1000 });
+    for (const { name } of listed.keys || []) {
+      const rec = await env.ENGINE_ACCURACY.get(name, 'json');
+      if (rec) byId.set(pickId(rec), rec);
+    }
+  }
+  if (await d1Ready(env)) {
     const rows = await env.RAILBIRD_DB.prepare(
       'SELECT * FROM picks WHERE track = ? AND date = ?'
-    ).bind(String(track).toUpperCase(), date).all();
+    ).bind(t, date).all();
     for (const row of (rows && rows.results) || []) {
-      picks.push({
+      const rec = {
         engine: row.engine,
         track: row.track,
         date: row.date,
@@ -661,17 +717,11 @@ async function loadLoggedPicks(env, track, date) {
         betType: row.bet_type,
         partnerPp: row.partner_pp,
         amount: row.amount,
-      });
+      };
+      byId.set(pickId(rec), rec);
     }
-    return picks;
   }
-  if (!env.ENGINE_ACCURACY) return picks;
-  const listed = await env.ENGINE_ACCURACY.list({ prefix: `pick:${String(track).toUpperCase()}:${date}:`, limit: 1000 });
-  for (const { name } of listed.keys || []) {
-    const rec = await env.ENGINE_ACCURACY.get(name, 'json');
-    if (rec) picks.push(rec);
-  }
-  return picks;
+  return Array.from(byId.values());
 }
 
 async function writeOutcomeEverywhere(env, record) {
@@ -719,15 +769,32 @@ export async function autoSettleFromArchive(env, track, date) {
     if (!grade) { skipped++; continue; }
 
     const outcomeKey = `outcome:${pick.track}:${pick.date}:${pick.race}:${pick.engine}:${pick.pp}`;
-    let existing = null;
-    if (env.ENGINE_ACCURACY) existing = await env.ENGINE_ACCURACY.get(outcomeKey, 'json');
-    if (!existing && (await d1Ready(env))) {
-      existing = await env.RAILBIRD_DB.prepare('SELECT * FROM outcomes WHERE pick_id = ?').bind(pickId(pick)).first();
+    let kvExisting = null;
+    if (env.ENGINE_ACCURACY) kvExisting = await env.ENGINE_ACCURACY.get(outcomeKey, 'json');
+    let d1Existing = null;
+    if (await d1Ready(env)) {
+      d1Existing = await env.RAILBIRD_DB.prepare('SELECT * FROM outcomes WHERE pick_id = ?').bind(pickId(pick)).first();
     }
-    const same = existing && (
+    const matches = (existing) => existing && (
       (typeof existing.won === 'boolean' ? existing.won : existing.won === 1) === grade.won
     ) && (parseFloat(existing.payout) || 0) === (grade.payout || 0);
-    if (same) {
+    if (matches(kvExisting) && (d1Existing ? matches(d1Existing) : !(await d1Ready(env)))) {
+      alreadySettled++;
+      continue;
+    }
+    if (matches(kvExisting) && !d1Existing) {
+      await dualWriteOutcome(env, {
+        engine: pick.engine,
+        track: pick.track,
+        date: pick.date,
+        race: pick.race,
+        pp: pick.pp,
+        position: kvExisting.position,
+        payout: kvExisting.payout,
+        won: typeof kvExisting.won === 'boolean' ? kvExisting.won : grade.won,
+        betType: kvExisting.betType || grade.betType,
+        settledAt: kvExisting.settledAt || new Date().toISOString(),
+      });
       alreadySettled++;
       continue;
     }
