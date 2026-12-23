@@ -88,6 +88,39 @@ test('official results freeze the pre-race runner field against later warms', as
   assert.equal(frozen.horse_name, 'Alpha');
   const later = await env.RAILBIRD_DB.prepare('SELECT horse_name FROM race_runners WHERE race = 2 AND pp = 3').first();
   assert.equal(later.horse_name, 'LaterRace');
+  await archiveEntriesWarm(env, 'SAR', '2026-08-01', {
+    races: [{ raceNumber: 1, entries: [{ pp: 1, horseName: 'Alpha' }, { pp: 9, horseName: 'LateAdd' }] }],
+  });
+  const added = await env.RAILBIRD_DB.prepare('SELECT horse_name FROM race_runners WHERE race = 1 AND pp = 9').first();
+  assert.equal(added, null);
+});
+
+test('auto-settle does not wipe score/prob on an existing dual-written pick', async () => {
+  const kv = makeFakeKv();
+  const history = makeFakeKv();
+  const db = makeFakeD1();
+  const env = { ENGINE_ACCURACY: kv, RACE_HISTORY: history, RAILBIRD_DB: db };
+  await callWorker(env, '/api/picks/log', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      engine: 'v2', track: 'SAR', date: '2026-08-01', race: 1, pp: 1,
+      amount: 2, betType: 'Win', score: 81, prob: 0.42, ml: '5-2',
+    }),
+  });
+  await history.put('race:SAR:2026-08-01', JSON.stringify({
+    races: [{ raceNumber: 1, official: true, finishOrder: [{ pp: 1, position: 1, winPayoff: 6.4 }] }],
+  }));
+  const { status } = await callWorker(env, '/api/picks/auto-settle', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ track: 'SAR', date: '2026-08-01' }),
+  });
+  assert.equal(status, 200);
+  const row = await db.prepare('SELECT score, prob, ml FROM picks WHERE id = ?').bind('SAR:2026-08-01:1:v2:1').first();
+  assert.equal(row.score, 81);
+  assert.equal(row.prob, 0.42);
+  assert.equal(row.ml, '5-2');
 });
 
 test('D1 reads stay off when KV has more outcomes than D1', async () => {

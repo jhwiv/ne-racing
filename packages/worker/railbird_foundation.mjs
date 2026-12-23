@@ -155,15 +155,22 @@ export async function dualWritePick(env, record) {
     record.betType || 'Win',
     record.betTag || 'manual',
     record.amount != null ? record.amount : 2,
-    record.score,
-    record.prob,
+    record.score != null ? record.score : null,
+    record.prob != null ? record.prob : null,
     record.ml || null,
     record.deviceId || null,
-    record.partnerPp,
+    record.partnerPp != null ? record.partnerPp : null,
     record.partnerName || null,
     record.ts || new Date().toISOString(),
   ).run();
   return true;
+}
+
+export async function ensurePickInD1(env, record) {
+  if (!(await d1Ready(env))) return false;
+  const existing = await env.RAILBIRD_DB.prepare('SELECT id FROM picks WHERE id = ?').bind(pickId(record)).first();
+  if (existing) return true;
+  return dualWritePick(env, record);
 }
 
 export async function dualWriteOutcome(env, record) {
@@ -605,13 +612,15 @@ export async function persistRaceRunners(env, track, date, snapshotKey, body) {
   const official = await officialRaceNumbers(env, track, date);
   const runners = raceRunnersFromEntries(body);
   const snapshotTs = new Date().toISOString();
+  const frozenRaces = new Set();
+  for (const raceNum of official) {
+    const stored = await env.RAILBIRD_DB.prepare(
+      'SELECT COUNT(*) AS n FROM race_runners WHERE track = ? AND date = ? AND race = ?'
+    ).bind(String(track).toUpperCase(), date, raceNum).first();
+    if (stored && stored.n > 0) frozenRaces.add(raceNum);
+  }
   for (const r of runners) {
-    if (official.has(r.race)) {
-      const existing = await env.RAILBIRD_DB.prepare(
-        'SELECT pp FROM race_runners WHERE track = ? AND date = ? AND race = ? AND pp = ?'
-      ).bind(String(track).toUpperCase(), date, r.race, r.pp).first();
-      if (existing) continue;
-    }
+    if (frozenRaces.has(r.race)) continue;
     await env.RAILBIRD_DB.prepare(`
       INSERT INTO race_runners (
         track, date, race, pp, horse_name, jockey, trainer, ml, scratched,
@@ -724,11 +733,20 @@ async function loadLoggedPicks(env, track, date) {
         date: row.date,
         race: row.race,
         pp: row.pp,
+        horseName: row.horse_name,
         betType: row.bet_type,
+        betTag: row.bet_tag,
         partnerPp: row.partner_pp,
+        partnerName: row.partner_name,
         amount: row.amount,
+        score: row.score,
+        prob: row.prob,
+        ml: row.ml,
+        deviceId: row.device_id,
+        ts: row.ts,
       };
-      byId.set(pickId(rec), rec);
+      const id = pickId(rec);
+      if (!byId.has(id)) byId.set(id, rec);
     }
   }
   return Array.from(byId.values());
@@ -793,7 +811,7 @@ export async function autoSettleFromArchive(env, track, date) {
       continue;
     }
     if (matches(kvExisting) && !d1Existing) {
-      await dualWritePick(env, pick);
+      await ensurePickInD1(env, pick);
       await dualWriteOutcome(env, {
         engine: pick.engine,
         track: pick.track,
@@ -810,7 +828,7 @@ export async function autoSettleFromArchive(env, track, date) {
       continue;
     }
 
-    await dualWritePick(env, pick);
+    await ensurePickInD1(env, pick);
     await writeOutcomeEverywhere(env, {
       engine: pick.engine,
       track: pick.track,
