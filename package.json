@@ -4,7 +4,9 @@
   "version": "2.48.13",
   "description": "Railbird AI — NE Racing PWA",
   "scripts": {
-    "test": "node --test tests/",
+    "test": "node --test tests/*.test.js",
+    "scoring:check": "node scripts/build/inline_scoring.js --check",
+    "scoring:sync": "node scripts/build/inline_scoring.js",
     "backtest": "node scripts/backtest/run.js",
     "backtest:demo": "node scripts/backtest/run.js --include-fixtures --require-results"
   },

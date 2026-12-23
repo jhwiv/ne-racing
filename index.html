@@ -18,7 +18,7 @@ html,body{background:#F8F4EA;margin:0;color:#1E2A36}
 </style>
 <script>
 // App version — bump on every deploy (must match version.json)
-var NE_APP_VERSION = '20260829-v2.49.79-storagefix';
+var NE_APP_VERSION = '20261223-v2.50.0-railbird-api-foundation';
 // v2.38.6: tag <html> with data-ios for status-bar safe-area handling.
 (function(){
   try {
@@ -32,7 +32,15 @@ var NE_APP_VERSION = '20260829-v2.49.79-storagefix';
   } catch(e){}
 })();
 // Human-readable release tag surfaced in Settings > App Info and Export label
-var RAILBIRD_VERSION = 'v2.49.79-storagefix';
+var RAILBIRD_VERSION = 'v2.50.0-railbird-api-foundation';
+// Capture ?workerUrl= before service-worker / version rewrites drop the query.
+(function(){
+  try {
+    var sp = new URLSearchParams(location.search || '');
+    var q = sp.get('workerUrl') || sp.get('worker');
+    if (q && /^https?:\/\//.test(q)) sessionStorage.setItem('railbirdWorkerUrl', String(q).replace(/\/$/, ''));
+  } catch (e) {}
+})();
 
 /* ===========================================================
  * RailbirdEngine (PR #2) — A/B engine toggle
@@ -161,7 +169,7 @@ var RAILBIRD_VERSION = 'v2.49.79-storagefix';
 })(window);
 
 /* RAILBIRD_SCORING_INLINE_BEGIN */
-/* RailbirdScoring — inlined from scripts/lib/scoring.js
+/* RailbirdScoring — inlined from packages/scoring/index.js
  * DO NOT EDIT THIS BLOCK BY HAND. Regenerate with:
  *   node scripts/build/inline_scoring.js
  */
@@ -256,30 +264,23 @@ function countExpertPicks(race, horse) {
 }
 
 // ── Per-factor sub-scores (shared between v1 and v2) ─────────────────────────
-// v2.46.0: when Brisnet Prime Power is available, blend it with the BRIS
-// last-3-fig signal. Prime Power is Brisnet's all-in composite for current
-// form + class + pace; figs are the trailing speed signal. Blending gives us
-// both "how good is this horse right now" and "is the most recent race a peak".
+//
+// v2.49.21: brought this into parity with the live engine's Prime-Power-
+// blended speedSubScore (index.html/app.html). Previously this file's
+// version was figs-only, while extract_features.js (scripts/training/)
+// imports THIS function to build the "speed" feature fed to the
+// conditional-logit fitter — meaning the fitter would have been calibrating
+// its speed weight against a completely different quantity than the one
+// the live engine actually multiplies that weight against, a silent
+// train/serve skew. This has no effect on live scoring today (this file is
+// not what index.html/app.html run inline) but fixes the skew for whenever
+// fitted weights are next trained. The Prime Power calibration below uses
+// the corrected piecewise-linear anchors (PP100->30, PP120->55, PP140->80,
+// PP160->95) fixed the same day in the live engine — see CHANGELOG.md.
 function speedSubScore(horse) {
   const figs = (horse.speedFigs || []).filter(f => f != null);
   const pp = (horse.primePower != null && isFinite(horse.primePower)) ? horse.primePower : null;
 
-  // Prime Power scale: ~80 (slow claiming) to ~165 (Grade 1 elite). Map to 0..100.
-  // Calibration: PP 100 → 30, PP 120 → 55, PP 140 → 80, PP 160 → 95.
-  //
-  // v2.49.21: this calibration table has been documented since the very
-  // first Prime Power ship (v2.46.0, 2026-06-05, see CHANGELOG.md) but the
-  // single linear formula that used to sit here (((pp-90)/70)*100) never
-  // actually produced it: PP100 gave 14.3 (not 30), PP120 gave 42.9 (not
-  // 55), PP140 gave 71.4 (not 80) -- understating real Prime Power's
-  // contribution by 13-16 points across the range where most non-elite
-  // horses fall, for over a month of live scoring. The four anchor points
-  // are not linear across their full range (100->120->140 has slope 1.25;
-  // 140->160 flattens to slope 0.75, presumably so truly elite PP doesn't
-  // saturate the sub-score too early), so no single linear formula can hit
-  // all four -- piecewise-linear interpolation through the documented
-  // anchors is the direct, faithful fix, extrapolating past each end using
-  // its nearest segment's slope.
   const PP_CAL = [[100, 30], [120, 55], [140, 80], [160, 95]];
   let ppScore = null;
   if (pp != null) {
@@ -313,7 +314,6 @@ function speedSubScore(horse) {
     if (latest === lowest && figs.length > 1) figScore = Math.max(0, figScore - 5);
   }
 
-  // Combine: 70% Prime Power, 30% trailing figs. If only one is available, use it alone.
   let s;
   if (ppScore != null && figScore != null) s = ppScore * 0.7 + figScore * 0.3;
   else if (ppScore != null) s = ppScore;
@@ -521,10 +521,25 @@ function marketSubScore(horse) {
 }
 
 // ── Independent PP-feed sub-scores (workouts, trip trouble, data-driven bias) ──
-// v2.49.78 (unfitted, opt-in) -- see the matching comment in
-// scripts/lib/scoring.js above workoutSubScore() for the full rationale.
-// Only computed/attached when horse.ppFeed is present; existing behavior for
-// every horse without it is unchanged. NOT folded into the composite formula.
+//
+// v2.49.78 (unfitted, opt-in): tools/parse_pp_feed.js reads a real, independent
+// (confirmed non-Brisnet) PP source that carries two things nothing else in
+// this pipeline has: a workout tab (up to 12 works/horse) and full trip
+// comments + running-line points of call for up to 10 past races/horse. These
+// three functions are NEW -- not a replacement for any existing sub-score --
+// and are deliberately NOT wired into compositeForHorse()'s default weight set
+// (DEFAULT_V2_WEIGHTS has no keys for them, and no fitted-weights payload can
+// yet, since only one day's data exists as of this writing). scoreRace() only
+// computes and attaches them when `horse.ppFeed` is present (opts.ppFeed data
+// merged onto the horse by the caller) -- existing production behavior for
+// every horse without this data is completely unchanged.
+//
+// Each returns a 0-100 score, 50 = neutral/no-signal, same convention as every
+// other sub-score in this file. Do NOT fold these into DEFAULT_V2_WEIGHTS or
+// treat their current hand-picked shape as validated -- that requires a real
+// chronological holdout backtest once enough days of this feed accumulate to
+// have known outcomes to fit against (a single pre-race card has no results
+// yet). See docs/DATA_WISHLIST.md's decision log (2026-08-26 entry).
 
 function parsePpDate(yyyymmdd) {
   if (!yyyymmdd || yyyymmdd.length !== 8) return null;
@@ -533,6 +548,12 @@ function parsePpDate(yyyymmdd) {
   return isNaN(d.getTime()) ? null : d;
 }
 
+// Recency of the most recent workout, bumped for a tight recent cluster of
+// works and for the most recent work being a bullet (fastest of the day at
+// that distance) -- both standard, well-established handicapping signals for
+// physical readiness. Knots: a work too recent (<3d) is discounted slightly
+// (no time to absorb it); the sweet spot is ~5-10 days out; stale (>35d with
+// no intervening race) is a real fitness concern.
 const WORKOUT_RECENCY_KNOTS = [[2, 55], [6, 68], [10, 62], [21, 50], [35, 38], [60, 25]];
 function workoutSubScore(horse, today) {
   const workouts = (horse.ppFeed && horse.ppFeed.workouts) || [];
@@ -557,6 +578,12 @@ function workoutSubScore(horse, today) {
   return Math.max(0, Math.min(100, score));
 }
 
+// Free-text trip comment from the single most recent past race, checked for
+// established trouble-in-running language. A troubled trip that still
+// finished close to the winner is a real, well-established "improve next out"
+// signal (the horse ran into traffic/bad luck, not a lack of ability); a
+// clean, trouble-free trip is left neutral (absence of trouble is not itself
+// positive evidence -- it's the default, most-common case).
 const TRIP_TROUBLE_RE = /steadi|block|check|bump|forced|in tight|altered course|stumbl|broke slow|broke in a tangle|no room|taken up|clipped heels|shuffled back/i;
 function tripTroubleSubScore(horse) {
   const past = (horse.ppFeed && horse.ppFeed.pastRaces) || [];
@@ -571,9 +598,18 @@ function tripTroubleSubScore(horse) {
   return 45;
 }
 
+// Cross-references this meet's REAL, quantified post-position and
+// running-style win% (from tools/parse_pp_feed.js's biasStats block) against
+// this horse's own post position and running style. Distinct from the
+// existing biasSubScore_v1/v2 (which apply a coarse hand-entered {style,rail}
+// classification with no numbers behind it) -- this is the data-driven
+// version of the same concept, computed only when real meet stats are present.
 function dataDrivenBiasSubScore(horse) {
   const stats = horse.ppFeed && horse.ppFeed.biasStats;
   if (!stats) return 50;
+  // Prefer the ppFeed's own parsed post position (F4 Post Position) over
+  // horse.pp -- pp is the program number, not the starting gate position,
+  // and the two are not guaranteed to match.
   const pp = (horse.ppFeed && horse.ppFeed.postPosition != null)
     ? horse.ppFeed.postPosition
     : (horse.postPosition || horse.pp || 0);
@@ -594,6 +630,9 @@ function dataDrivenBiasSubScore(horse) {
   const pcts = [postWinPct, styleWinPct].filter(v => v != null);
   if (!pcts.length) return 50;
   const avgPct = pcts.reduce((a, b) => a + b, 0) / pcts.length;
+  // A single-style/single-post-zone meet-average win% would be ~(100/fieldSize)
+  // in a bias-free world; real fields run ~6-10 horses, so ~12-16% is neutral.
+  // Map 0%->20, 14%->50, 40%+->85, roughly linear between.
   const score = 20 + (avgPct / 40) * 65;
   return Math.max(0, Math.min(100, score));
 }
@@ -620,6 +659,17 @@ function dataCompleteness(horse) {
   // same time speedSubScore() computes the worst-possible speed sub-score
   // for it -- a data-completeness signal directly contradicting the speed
   // signal for the same malformed row.
+  //
+  // v2.49.72: restored here after discovering this fix existed live in
+  // index.html/app.html's hand-inlined RailbirdScoring block but had never
+  // been ported back into this canonical module -- the inline-sync check
+  // (tests/inline-scoring-sync.test.js) had been failing, silently, for an
+  // unknown period before this session, meaning scripts/lib/scoring.js (the
+  // source every unit test and backtest run treats as ground truth) had
+  // already drifted from what the live app actually runs. Restoring parity
+  // in this direction (bring scoring.js up to what's live) rather than the
+  // other way (regenerate the live block from the stale scoring.js and
+  // silently drop the fix), which is what a blind re-sync would have done.
   if ((parseFloat(horse.primePower) || 0) > 0) return 1;
   return n / 7;
 }
@@ -789,8 +839,11 @@ function compositeForHorse(horse, race, paceCtx, bias, opts) {
     else if (expertCount === 1) composite = Math.min(100, composite + 3);
   }
 
-  // v2.49.78: independent PP-feed sub-scores -- diagnostic only, not folded
-  // into `composite` (see the block comment above workoutSubScore() above).
+  // v2.49.78: independent PP-feed sub-scores. Computed and attached whenever
+  // horse.ppFeed is present, purely as new diagnostic fields -- deliberately
+  // NOT added into `composite` above (no fitted weight exists for them; see
+  // the comment above workoutSubScore()). A horse with no ppFeed data behaves
+  // completely unchanged.
   const hasPpFeed = !!horse.ppFeed;
   const workoutScore = hasPpFeed ? workoutSubScore(horse, opts.today) : null;
   const tripScore = hasPpFeed ? tripTroubleSubScore(horse) : null;
@@ -932,23 +985,23 @@ function scoreToGrade(score) {
 }
 
 function confidenceFor(scored) {
-  // v2.42.0: delegate to the relative-confidence engine. Kept as a thin
-  // wrapper so existing callers (incl. window.RailbirdScoring.confidenceFor)
-  // keep working without code changes. The engine maps to High/Medium/Lean;
-  // legacy callers that switch on 'low' still treat 'lean' as "soft call."
-  // (We reach for `global.relativeConfidence` because the engine helper
-  // lives outside this IIFE — it's a top-level function in index.html. The
-  // fallback `gap > 12 -> high; gap > 6 -> medium` is only ever used if the
-  // page is loaded mid-parse or the helper file is stripped from a test
-  // harness; in normal app runtime the relative engine always wins.)
+  // Live PWA path: index.html defines relativeConfidence() on the page, and
+  // the inlined RailbirdScoring IIFE delegates to it so Best Bet / Action Bet
+  // confidence stays on the v2.42.0 relative engine. Node tests and the
+  // offline backtest do not load that helper, so they keep the completeness-
+  // gated gap rules below (locked by tests/scoring.test.js).
   if (!scored || !scored.length) return 'low';
-  if (typeof global.relativeConfidence === 'function') {
-    return global.relativeConfidence(scored, scored.length);
+  const root = (typeof globalThis !== 'undefined') ? globalThis : {};
+  if (typeof root.relativeConfidence === 'function') {
+    return root.relativeConfidence(scored, scored.length);
   }
+  const top = scored[0];
   const gap = scored.length > 1 ? scored[0].score - scored[1].score : 0;
-  if (gap > 12 && scored.length >= 5) return 'high';
-  if (gap > 6) return 'medium';
-  return 'lean';
+  const topCompleteness = top.completeness || 0;
+  const fieldSize = scored.length;
+  if (gap > 12 && topCompleteness >= 0.70 && fieldSize >= 5) return 'high';
+  if (gap > 6  && topCompleteness >= 0.50) return 'medium';
+  return 'low';
 }
   global.RailbirdScoring = {
     scoreRace: scoreRace,
@@ -963,15 +1016,21 @@ function confidenceFor(scored) {
     countExpertPicks: countExpertPicks,
     speedSubScore: speedSubScore,
     classSubScore: classSubScore,
+    classSubScore_v2: classSubScore_v2,
     paceSubScore: paceSubScore,
+    isFrontRunning: isFrontRunning,
+    isCloserStyle: isCloserStyle,
     trainerJockeySubScore_v1: trainerJockeySubScore_v1,
     trainerJockeySubScore_v2: trainerJockeySubScore_v2,
     biasSubScore_v1: biasSubScore_v1,
     biasSubScore_v2: biasSubScore_v2,
     freshnessSubScore: freshnessSubScore,
+    freshnessSubScore_v2: freshnessSubScore_v2,
+    marketSubScore: marketSubScore,
     workoutSubScore: workoutSubScore,
     tripTroubleSubScore: tripTroubleSubScore,
     dataDrivenBiasSubScore: dataDrivenBiasSubScore,
+    piecewiseLinear: piecewiseLinear,
     dataCompleteness: dataCompleteness,
     buildPaceContext: buildPaceContext,
     fieldStrengthMultiplier: fieldStrengthMultiplier,
@@ -982,6 +1041,7 @@ function confidenceFor(scored) {
   };
 })(typeof window !== "undefined" ? window : globalThis);
 /* RAILBIRD_SCORING_INLINE_END */
+
 
 
 /* RAILBIRD_BET_EVALUATOR_INLINE_BEGIN */
@@ -10043,9 +10103,27 @@ tr.sar-barn-row > td:first-child { box-shadow: inset 3px 0 0 var(--msp-brass) !i
   // here because the gate runs before the admin script is parsed).
   function workerBaseUrl() {
     try {
+      var sp = new URLSearchParams(window.location.search);
+      var q = sp.get('workerUrl') || sp.get('worker');
+      if (q && /^https?:\/\//.test(q)) {
+        var cleaned = String(q).replace(/\/$/, '');
+        try { sessionStorage.setItem('railbirdWorkerUrl', cleaned); } catch (_) {}
+        return cleaned;
+      }
+    } catch (_) {}
+    try {
+      var cached = sessionStorage.getItem('railbirdWorkerUrl');
+      if (cached && /^https?:\/\//.test(cached)) return cached;
+    } catch (_) {}
+    try {
       var s = JSON.parse(localStorage.getItem('racing2026') || '{}');
       var w = s && s.settings && s.settings.workerUrl;
-      if (w && /^https?:\/\//.test(w)) return w;
+      if (w && /^https?:\/\//.test(w)) return String(w).replace(/\/$/, '');
+    } catch (_) {}
+    try {
+      if (typeof window.RAILBIRD_WORKER_URL === 'string' && /^https?:\/\//.test(window.RAILBIRD_WORKER_URL)) {
+        return window.RAILBIRD_WORKER_URL.replace(/\/$/, '');
+      }
     } catch (_) {}
     return 'https://cloudflare-worker.jhwiv-online.workers.dev';
   }
@@ -12298,9 +12376,27 @@ tr.sar-barn-row > td:first-child { box-shadow: inset 3px 0 0 var(--msp-brass) !i
   // ---- Boot ping (fire-and-forget) -----------------------------------
   function workerBaseUrl() {
     try {
+      var sp = new URLSearchParams(window.location.search);
+      var q = sp.get('workerUrl') || sp.get('worker');
+      if (q && /^https?:\/\//.test(q)) {
+        var cleaned = String(q).replace(/\/$/, '');
+        try { sessionStorage.setItem('railbirdWorkerUrl', cleaned); } catch (_) {}
+        return cleaned;
+      }
+    } catch (_) {}
+    try {
+      var cached = sessionStorage.getItem('railbirdWorkerUrl');
+      if (cached && /^https?:\/\//.test(cached)) return cached;
+    } catch (_) {}
+    try {
       var s = JSON.parse(localStorage.getItem('racing2026') || '{}');
       var w = s && s.settings && s.settings.workerUrl;
-      if (w && /^https?:\/\//.test(w)) return w;
+      if (w && /^https?:\/\//.test(w)) return String(w).replace(/\/$/, '');
+    } catch (_) {}
+    try {
+      if (typeof window.RAILBIRD_WORKER_URL === 'string' && /^https?:\/\//.test(window.RAILBIRD_WORKER_URL)) {
+        return window.RAILBIRD_WORKER_URL.replace(/\/$/, '');
+      }
     } catch (_) {}
     return 'https://cloudflare-worker.jhwiv-online.workers.dev';
   }

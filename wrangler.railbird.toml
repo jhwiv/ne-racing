@@ -1,0 +1,70 @@
+# Dedicated Railbird API Worker. This file is intentionally separate from
+# wrangler.toml so the shared `cloudflare-worker` (other apps) is never
+# deployed or rebound by a Railbird cutover.
+#
+# Deploy (manual / gated workflow only — do not auto-deploy):
+#   npx wrangler deploy --config wrangler.railbird.toml
+#
+# Apply D1 schema before first traffic:
+#   npx wrangler d1 migrations apply railbird --remote --config wrangler.railbird.toml
+
+name = "railbird-api"
+main = "worker.js"
+compatibility_date = "2024-09-23"
+
+[vars]
+DATA_SOURCE = "free"
+DEFAULT_TRACK = "SAR"
+ALLOWED_ORIGIN = "https://railbirdai.com"
+RAILBIRD_FOUNDATION = "2027"
+
+[[kv_namespaces]]
+binding = "FEEDBACK_LOG"
+id = "f4480a5e92fa463a88e014541224b85f"
+
+[[kv_namespaces]]
+binding = "BETA_VISITS"
+id = "88359534063440468af41dccfa3233cd"
+
+[[kv_namespaces]]
+binding = "BETA_REQUESTS"
+id = "93a68573bb29466d93098731e1962db7"
+
+[[kv_namespaces]]
+binding = "BETA_ACCESS"
+id = "c5947eb94d814f5da1c0b970c444e6ef"
+
+[[kv_namespaces]]
+binding = "RACE_HISTORY"
+id = "2a935fd865e343989836a9e1be30b89b"
+preview_id = "ff40f130e66c4c92bac005d5f19ef1cc"
+
+[[kv_namespaces]]
+binding = "ENGINE_ACCURACY"
+id = "d4523fe63a12409795fea068ac61874e"
+preview_id = "dced19300ac24b7cb59fd8ab96fe17f1"
+
+[[d1_databases]]
+binding = "RAILBIRD_DB"
+database_name = "railbird"
+database_id = "dd369ea1-023a-4eaa-941f-50124f6beace"
+migrations_dir = "migrations"
+
+[[r2_buckets]]
+binding = "ENTRIES_R2"
+bucket_name = "railbird-entries"
+
+[observability]
+enabled = true
+
+# Cron triggers are declared so the dedicated Worker can take over warming,
+# settlement, and runner archival at cutover. Leave this Worker undeployed
+# (or deploy without enabling production traffic) until the shared
+# cloudflare-worker crons are turned off, otherwise both Workers would write
+# the same KV/R2/D1 bindings.
+[triggers]
+crons = [
+  "*/5 13-22 * * *",
+  "0 23 * * *",
+  "0 11 * * *",
+]

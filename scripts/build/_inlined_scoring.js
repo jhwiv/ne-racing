@@ -1,5 +1,5 @@
 /* RAILBIRD_SCORING_INLINE_BEGIN */
-/* RailbirdScoring — inlined from scripts/lib/scoring.js
+/* RailbirdScoring — inlined from packages/scoring/index.js
  * DO NOT EDIT THIS BLOCK BY HAND. Regenerate with:
  *   node scripts/build/inline_scoring.js
  */
@@ -815,7 +815,16 @@ function scoreToGrade(score) {
 }
 
 function confidenceFor(scored) {
-  if (!scored.length) return 'low';
+  // Live PWA path: index.html defines relativeConfidence() on the page, and
+  // the inlined RailbirdScoring IIFE delegates to it so Best Bet / Action Bet
+  // confidence stays on the v2.42.0 relative engine. Node tests and the
+  // offline backtest do not load that helper, so they keep the completeness-
+  // gated gap rules below (locked by tests/scoring.test.js).
+  if (!scored || !scored.length) return 'low';
+  const root = (typeof globalThis !== 'undefined') ? globalThis : {};
+  if (typeof root.relativeConfidence === 'function') {
+    return root.relativeConfidence(scored, scored.length);
+  }
   const top = scored[0];
   const gap = scored.length > 1 ? scored[0].score - scored[1].score : 0;
   const topCompleteness = top.completeness || 0;

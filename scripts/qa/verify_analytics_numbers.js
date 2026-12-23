@@ -23,7 +23,7 @@
  *   node scripts/qa/verify_analytics_numbers.js [--worker-url https://...]
  */
 
-const DEFAULT_WORKER_URL = 'https://cloudflare-worker.jhwiv-online.workers.dev';
+const DEFAULT_WORKER_URL = process.env.RAILBIRD_WORKER_URL || 'https://cloudflare-worker.jhwiv-online.workers.dev';
 const ENGINES = ['v2', 'baseline_ml', 'crowd', 'v1'];
 
 function parseArgs(argv) {

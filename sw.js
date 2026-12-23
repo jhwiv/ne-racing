@@ -24,7 +24,7 @@
 // message to the page. The page's controllerchange handler swaps in the
 // fresh HTML without a hard reload.
 
-const CACHE_VERSION = '20260829-v2.49.79-storagefix'; // v2.49.79: fixed unbounded RESULTS_CACHE_KEY growth exhausting localStorage quota and breaking real bet saves // bump on every ship
+const CACHE_VERSION = '20261223-v2.50.0-railbird-api-foundation'; // v2.49.79: fixed unbounded RESULTS_CACHE_KEY growth exhausting localStorage quota and breaking real bet saves // bump on every ship
 const CACHE_NAME    = 'railbird-' + CACHE_VERSION;
 const OFFLINE_URL   = '/offline.html';
 
@@ -33,6 +33,7 @@ const OFFLINE_URL   = '/offline.html';
 // straight to the network without touching the cache.)
 const NETWORK_ONLY_HOSTS = [
   'cloudflare-worker.jhwiv-online.workers.dev',
+  'railbird-api.jhwiv-online.workers.dev',
   'api.cloudflare.com',
 ];
 

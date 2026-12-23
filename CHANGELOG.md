@@ -1,5 +1,28 @@
 # NE Racing — Changelog
 
+## v2.50.0-railbird-api-foundation — Dedicated railbird-api Worker, D1 picks/stats, immutable runner snapshots, canonical scoring (2026-12-23)
+
+Backend foundation for 2027. Does **not** deploy production and does **not**
+touch the shared `cloudflare-worker` / `wrangler.toml`.
+
+- Dedicated `wrangler.railbird.toml` for Worker `railbird-api` with Railbird
+  KV/D1/R2 bindings and `ALLOWED_ORIGIN=https://railbirdai.com`.
+- Manual-only GitHub Actions deploy workflow for `railbird-api`. Shared-Worker
+  auto-deploy on `master` is paused until `DEPLOY_SHARED_WORKER=true`.
+- D1 migration `migrations/0001_railbird_2027_foundation.sql` (`picks`,
+  `outcomes`, `race_runners`, `race_results`). Pick log/settle dual-write to
+  D1; `/api/picks/stats` aggregates with SQL `GROUP BY` when D1 has rows.
+- Idempotent auto-settlement from archived official results, plus `/health`
+  reporting of unsettled picks older than 24h.
+- Immutable timestamped R2 pre-race snapshots; runnerless warms no longer
+  overwrite a runner-bearing latest entries file.
+- `packages/scoring` is the single scoring source of truth; `index.html` and
+  `app.html` inline blocks are regenerated from it.
+- `workerBaseUrl()` accepts `?workerUrl=` for side-by-side testing. Default
+  remains the current production Worker until cutover.
+
+See `docs/RAILBIRD_2027_FOUNDATION.md` for manual cutover steps.
+
 ## v2.49.79-storagefix — Fixed a real "Storage error: quota exceeded" breaking bet saves live in production (2026-08-29)
 
 Reported live with a screenshot: today's ticket (Saratoga, Aug 29) showed "Storage

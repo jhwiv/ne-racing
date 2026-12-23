@@ -32,6 +32,10 @@ permissions:
 
 jobs:
   deploy:
+    # Shared cloudflare-worker serves other apps. Auto-deploy stays paused
+    # until repo variable DEPLOY_SHARED_WORKER=true is set at cutover.
+    # Manual workflow_dispatch still works for an intentional shared deploy.
+    if: ${{ github.event_name == 'workflow_dispatch' || vars.DEPLOY_SHARED_WORKER == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
