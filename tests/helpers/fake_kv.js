@@ -17,7 +17,15 @@ function makeFakeKv() {
       const keys = Array.from(map.keys())
         .filter((k) => k.startsWith(prefix))
         .map((k) => ({ name: k, metadata: map.get(k).metadata }));
-      return { keys };
+      const limit = (opts && opts.limit) || keys.length;
+      const start = opts && opts.cursor ? parseInt(opts.cursor, 10) || 0 : 0;
+      const slice = keys.slice(start, start + limit);
+      const next = start + slice.length;
+      return {
+        keys: slice,
+        list_complete: next >= keys.length,
+        cursor: next >= keys.length ? undefined : String(next),
+      };
     },
   };
 }

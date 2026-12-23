@@ -14,6 +14,7 @@ import json, sqlite3, sys
 req = json.load(sys.stdin)
 conn = sqlite3.connect(req["db"])
 conn.row_factory = sqlite3.Row
+conn.execute("PRAGMA foreign_keys = ON")
 mode = req["mode"]
 if mode == "exec":
     conn.executescript(req["sql"])

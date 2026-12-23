@@ -258,21 +258,35 @@ export async function d1HasPickRows(env) {
   return !!(row && row.n > 0);
 }
 
-async function kvPickCount(env) {
+async function listAllKvKeys(kv, prefix) {
+  const keys = [];
+  let cursor;
+  for (;;) {
+    const listed = await kv.list({ prefix, limit: 1000, cursor });
+    keys.push(...((listed && listed.keys) || []));
+    if (!listed || listed.list_complete !== false || !listed.cursor) break;
+    cursor = listed.cursor;
+  }
+  return keys;
+}
+
+async function kvKeyCount(env, prefix) {
   if (!env.ENGINE_ACCURACY) return 0;
-  const listed = await env.ENGINE_ACCURACY.list({ prefix: 'pick:', limit: 1000 });
-  return ((listed && listed.keys) || []).length;
+  return (await listAllKvKeys(env.ENGINE_ACCURACY, prefix)).length;
 }
 
 // D1 is the stats/history source only after it holds at least as many picks
-// as KV. A single dual-written row must not hide the still-live KV history
-// during side-by-side testing or after a partial backfill.
+// AND outcomes as KV. A single dual-written row, or a pick-only backfill,
+// must not hide the still-live KV history during side-by-side testing.
 export async function d1ReadsAreComplete(env) {
   if (!(await d1HasPickRows(env))) return false;
   if (String(env.RAILBIRD_D1_READS || '') === '1') return true;
-  const d1 = await env.RAILBIRD_DB.prepare('SELECT COUNT(*) AS n FROM picks').first();
-  const kv = await kvPickCount(env);
-  return ((d1 && d1.n) || 0) >= kv;
+  const d1Picks = await env.RAILBIRD_DB.prepare('SELECT COUNT(*) AS n FROM picks').first();
+  const d1Outcomes = await env.RAILBIRD_DB.prepare('SELECT COUNT(*) AS n FROM outcomes').first();
+  const kvPicks = await kvKeyCount(env, 'pick:');
+  const kvOutcomes = await kvKeyCount(env, 'outcome:');
+  return ((d1Picks && d1Picks.n) || 0) >= kvPicks
+    && ((d1Outcomes && d1Outcomes.n) || 0) >= kvOutcomes;
 }
 
 export async function computePickStatsFromD1(env, { engineFilter, dateFilter } = {}) {
@@ -566,40 +580,38 @@ export async function loadLatestPreRaceSnapshot(env, track, date) {
   return null;
 }
 
-async function cardHasOfficialResults(env, track, date) {
+async function officialRaceNumbers(env, track, date) {
   const t = String(track).toUpperCase();
+  const official = new Set();
   if (await d1Ready(env)) {
-    const row = await env.RAILBIRD_DB.prepare(
-      'SELECT COUNT(*) AS n FROM race_results WHERE track = ? AND date = ? AND official = 1'
-    ).bind(t, date).first();
-    if (row && row.n > 0) return true;
+    const rows = await env.RAILBIRD_DB.prepare(
+      'SELECT race FROM race_results WHERE track = ? AND date = ? AND official = 1'
+    ).bind(t, date).all();
+    for (const row of (rows && rows.results) || []) official.add(parseInt(row.race, 10));
   }
   if (env.RACE_HISTORY) {
     const body = await env.RACE_HISTORY.get(`race:${t}:${date}`, 'json');
-    if (body && Array.isArray(body.races) && body.races.some((r) => r && r.official)) return true;
+    for (const race of (body && body.races) || []) {
+      if (race && race.official) official.add(parseInt(race.raceNumber || race.num, 10));
+    }
   }
-  return false;
-}
-
-async function raceRunnerCount(env, track, date) {
-  if (!(await d1Ready(env))) return 0;
-  const row = await env.RAILBIRD_DB.prepare(
-    'SELECT COUNT(*) AS n FROM race_runners WHERE track = ? AND date = ?'
-  ).bind(String(track).toUpperCase(), date).first();
-  return (row && row.n) || 0;
+  return official;
 }
 
 export async function persistRaceRunners(env, track, date, snapshotKey, body) {
   if (!(await d1Ready(env))) return 0;
-  // Once official results exist and a pre-race field is already stored, later
-  // warms must not replace that field. Immutable R2 snapshots still record
-  // the later payload for audit.
-  if (await cardHasOfficialResults(env, track, date) && (await raceRunnerCount(env, track, date)) > 0) {
-    return raceRunnerCount(env, track, date);
-  }
+  // Freeze a race's stored field only after THAT race is official. Later
+  // races on the same card can still receive scratch/jockey updates.
+  const official = await officialRaceNumbers(env, track, date);
   const runners = raceRunnersFromEntries(body);
   const snapshotTs = new Date().toISOString();
   for (const r of runners) {
+    if (official.has(r.race)) {
+      const existing = await env.RAILBIRD_DB.prepare(
+        'SELECT pp FROM race_runners WHERE track = ? AND date = ? AND race = ? AND pp = ?'
+      ).bind(String(track).toUpperCase(), date, r.race, r.pp).first();
+      if (existing) continue;
+    }
     await env.RAILBIRD_DB.prepare(`
       INSERT INTO race_runners (
         track, date, race, pp, horse_name, jockey, trainer, ml, scratched,
@@ -660,9 +672,7 @@ export async function persistRaceResults(env, track, date, body) {
 }
 
 export async function joinRunnersToResults(env, track, date) {
-  const alreadyFrozen = (await cardHasOfficialResults(env, track, date))
-    && (await raceRunnerCount(env, track, date)) > 0;
-  const snapshot = alreadyFrozen ? null : await loadLatestPreRaceSnapshot(env, track, date);
+  const snapshot = await loadLatestPreRaceSnapshot(env, track, date);
   if (snapshot) {
     await persistRaceRunners(env, track, date, snapshot.key, snapshot.body);
   }
@@ -697,8 +707,8 @@ async function loadLoggedPicks(env, track, date) {
   const byId = new Map();
   const t = String(track).toUpperCase();
   if (env.ENGINE_ACCURACY) {
-    const listed = await env.ENGINE_ACCURACY.list({ prefix: `pick:${t}:${date}:`, limit: 1000 });
-    for (const { name } of listed.keys || []) {
+    const keys = await listAllKvKeys(env.ENGINE_ACCURACY, `pick:${t}:${date}:`);
+    for (const { name } of keys) {
       const rec = await env.ENGINE_ACCURACY.get(name, 'json');
       if (rec) byId.set(pickId(rec), rec);
     }
@@ -783,6 +793,7 @@ export async function autoSettleFromArchive(env, track, date) {
       continue;
     }
     if (matches(kvExisting) && !d1Existing) {
+      await dualWritePick(env, pick);
       await dualWriteOutcome(env, {
         engine: pick.engine,
         track: pick.track,
@@ -799,6 +810,7 @@ export async function autoSettleFromArchive(env, track, date) {
       continue;
     }
 
+    await dualWritePick(env, pick);
     await writeOutcomeEverywhere(env, {
       engine: pick.engine,
       track: pick.track,

@@ -79,10 +79,70 @@ test('official results freeze the pre-race runner field against later warms', as
   }));
   await joinRunnersToResults(env, 'SAR', '2026-08-01');
   await archiveEntriesWarm(env, 'SAR', '2026-08-01', {
-    races: [{ raceNumber: 1, entries: [{ pp: 1, horseName: 'ScratchedOut' }] }],
+    races: [
+      { raceNumber: 1, entries: [{ pp: 1, horseName: 'ScratchedOut' }] },
+      { raceNumber: 2, entries: [{ pp: 3, horseName: 'LaterRace' }] },
+    ],
   });
-  const row = await env.RAILBIRD_DB.prepare('SELECT horse_name FROM race_runners WHERE pp = 1').first();
-  assert.equal(row.horse_name, 'Alpha');
+  const frozen = await env.RAILBIRD_DB.prepare('SELECT horse_name FROM race_runners WHERE race = 1 AND pp = 1').first();
+  assert.equal(frozen.horse_name, 'Alpha');
+  const later = await env.RAILBIRD_DB.prepare('SELECT horse_name FROM race_runners WHERE race = 2 AND pp = 3').first();
+  assert.equal(later.horse_name, 'LaterRace');
+});
+
+test('D1 reads stay off when KV has more outcomes than D1', async () => {
+  const kv = makeFakeKv();
+  const db = makeFakeD1();
+  await kv.put('pick:SAR:2026-07-13:1:v2:3', JSON.stringify({ engine: 'v2', track: 'SAR', date: '2026-07-13', race: 1, pp: 3, amount: 2 }), { metadata: { engine: 'v2' } });
+  await kv.put('outcome:SAR:2026-07-13:1:v2:3', JSON.stringify({ won: true, payout: 6.4, position: 1, betType: 'Win' }));
+  await db.prepare(`
+    INSERT INTO picks (id, engine, track, date, race, pp, amount, ts)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `).bind('SAR:2026-07-13:1:v2:3', 'v2', 'SAR', '2026-07-13', 1, 3, 2, new Date().toISOString()).run();
+  const { body } = await callWorker({ ENGINE_ACCURACY: kv, RAILBIRD_DB: db }, '/api/picks/stats');
+  assert.notEqual(body.source, 'd1');
+  assert.equal(body.engines.v2.wins, 1);
+});
+
+test('KV pick counts paginate past the first list page', async () => {
+  const { d1ReadsAreComplete } = await import(FOUNDATION_URL);
+  const kv = makeFakeKv();
+  const db = makeFakeD1();
+  for (let i = 1; i <= 1001; i++) {
+    await kv.put(`pick:SAR:2026-07-13:1:v2:${i}`, JSON.stringify({ engine: 'v2', amount: 2 }), { metadata: { engine: 'v2' } });
+  }
+  await db.prepare(`
+    INSERT INTO picks (id, engine, track, date, race, pp, amount, ts)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `).bind('SAR:2026-07-13:1:v2:1', 'v2', 'SAR', '2026-07-13', 1, 1, 2, new Date().toISOString()).run();
+  assert.equal(await d1ReadsAreComplete({ ENGINE_ACCURACY: kv, RAILBIRD_DB: db }), false);
+});
+
+test('auto-settle writes a missing D1 pick before a KV-only outcome', async () => {
+  const kv = makeFakeKv();
+  const history = makeFakeKv();
+  const db = makeFakeD1();
+  await db.prepare(`
+    INSERT INTO picks (id, engine, track, date, race, pp, amount, ts)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `).bind('SAR:2026-08-01:1:v2:9', 'v2', 'SAR', '2026-08-01', 1, 9, 2, new Date().toISOString()).run();
+  await kv.put('pick:SAR:2026-08-01:1:v2:1', JSON.stringify({
+    engine: 'v2', track: 'SAR', date: '2026-08-01', race: 1, pp: 1, amount: 2, betType: 'Win',
+  }));
+  await history.put('race:SAR:2026-08-01', JSON.stringify({
+    races: [{ raceNumber: 1, official: true, finishOrder: [{ pp: 1, position: 1, winPayoff: 6.4 }] }],
+  }));
+  const { status, body } = await callWorker(
+    { ENGINE_ACCURACY: kv, RACE_HISTORY: history, RAILBIRD_DB: db },
+    '/api/picks/auto-settle',
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ track: 'SAR', date: '2026-08-01' }) },
+  );
+  assert.equal(status, 200);
+  assert.ok(body.settled >= 1);
+  const pick = await db.prepare('SELECT id FROM picks WHERE id = ?').bind('SAR:2026-08-01:1:v2:1').first();
+  const outcome = await db.prepare('SELECT won FROM outcomes WHERE pick_id = ?').bind('SAR:2026-08-01:1:v2:1').first();
+  assert.ok(pick);
+  assert.equal(outcome.won, 1);
 });
 
 test('KV backfill writes canonical ids and inserts picks before outcomes', () => {
