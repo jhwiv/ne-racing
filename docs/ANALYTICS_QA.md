@@ -357,3 +357,10 @@ rate, +45.8% ROI.
 **Last verified:** 2026-07-23, against production, via
 `scripts/qa/verify_analytics_numbers.js`. Re-run it, don't assume this table
 is still current.
+
+**2026-12-23 foundation note:** `/api/picks/stats` on the live shared Worker
+still timed out (`verify_analytics_numbers.js` exceeded 25s) during the
+Railbird 2027 backend work. That Worker was not redeployed. The D1 SQL stats
+path is covered by `tests/railbird-d1-stats.test.js` and is not live until
+cutover. Re-run the production verifier after `railbird-api` is serving
+Analytics traffic.

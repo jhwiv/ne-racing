@@ -1,0 +1,48 @@
+name: Deploy railbird-api Worker
+
+# Dedicated Railbird Worker deploy. Manual only until cutover.
+# This workflow NEVER deploys the shared `cloudflare-worker`.
+#
+# Required repo secrets:
+#   CLOUDFLARE_API_TOKEN
+#   CLOUDFLARE_ACCOUNT_ID
+#
+# After a successful deploy, apply D1 migrations once:
+#   npx wrangler d1 migrations apply railbird --remote --config wrangler.railbird.toml
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: 'Type railbird-api to confirm a non-production side-by-side deploy of the dedicated Worker.'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    if: ${{ github.event.inputs.confirm == 'railbird-api' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Refuse to deploy the shared Worker
+        run: |
+          if grep -q 'name = "cloudflare-worker"' wrangler.railbird.toml; then
+            echo "wrangler.railbird.toml must not target cloudflare-worker"
+            exit 1
+          fi
+          grep -q 'name = "railbird-api"' wrangler.railbird.toml
+          if grep -q '^\[triggers\]' wrangler.railbird.toml; then
+            echo "Side-by-side railbird-api deploys must not register cron triggers."
+            exit 1
+          fi
+
+      - name: Deploy railbird-api
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: deploy --config wrangler.railbird.toml

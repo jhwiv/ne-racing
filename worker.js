@@ -85,6 +85,19 @@
  * ─────────────────────────────────────────────────────────────────────────────
  */
 
+import {
+  archiveEntriesWarm,
+  autoSettleFromArchive,
+  collectFoundationHealth,
+  computePickHistoryFromD1,
+  computePickStatsFromD1,
+  d1ReadsAreComplete,
+  dualWriteOutcome,
+  dualWritePick,
+  joinRunnersToResults,
+  persistRaceResults,
+} from "./packages/worker/railbird_foundation.mjs";
+
 // ─── Track code → venue name mapping ────────────────────────────────────────
 // Maps Equibase track abbreviations to human-readable venue names.
 // Used for both filtering The Racing API responses and labelling free-source
@@ -3277,6 +3290,16 @@ async function archiveRaceHistory(env, track, date, body) {
   // Update date indexes (best-effort, race-safe via JSON merge).
   await updateDateIndex(env, "index:dates", date);
   await updateDateIndex(env, `index:track:${track}`, date);
+
+  try { await persistRaceResults(env, track, date, body); } catch (e) {
+    console.warn(`D1 race_results archive skipped: ${e && e.message}`);
+  }
+  try { await joinRunnersToResults(env, track, date); } catch (e) {
+    console.warn(`race_runners join skipped: ${e && e.message}`);
+  }
+  try { await autoSettleFromArchive(env, track, date); } catch (e) {
+    console.warn(`auto-settle skipped: ${e && e.message}`);
+  }
 }
 
 /**
@@ -3590,6 +3613,9 @@ async function handlePickLog(request, env, origin) {
     expirationTtl: 60 * 60 * 24 * 365 * 2, // 2 years
     metadata: { engine, track, date, race, pp },
   });
+  try { await dualWritePick(env, record); } catch (e) {
+    console.warn(`D1 pick dual-write skipped: ${e && e.message}`);
+  }
   return jsonOk({ ok: true, key }, origin, 0);
 }
 
@@ -3657,7 +3683,35 @@ async function handlePickSettle(request, env, origin) {
   await env.ENGINE_ACCURACY.put(key, JSON.stringify(record), {
     expirationTtl: 60 * 60 * 24 * 365 * 2,
   });
+  try { await dualWriteOutcome(env, record); } catch (e) {
+    console.warn(`D1 outcome dual-write skipped: ${e && e.message}`);
+  }
   return jsonOk({ ok: true, key }, origin, 0);
+}
+
+/**
+ * POST /api/picks/auto-settle
+ * Body: { track, date }
+ * Grades every logged pick for that card against archived official results.
+ * Idempotent: re-running writes the same outcome and does not change stats.
+ */
+async function handlePickAutoSettle(request, env, origin) {
+  if (request.method !== "POST") {
+    return jsonError("POST required", 405, origin);
+  }
+  let body = {};
+  try { body = await request.json(); } catch (_) { body = {}; }
+  const track = String(body.track || env.DEFAULT_TRACK || "SAR").toUpperCase();
+  const date = String(body.date || "");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    return jsonError("date must be YYYY-MM-DD", 400, origin);
+  }
+  try {
+    const result = await autoSettleFromArchive(env, track, date);
+    return jsonOk({ ok: true, track, date, ...result }, origin, 0);
+  } catch (err) {
+    return jsonError(`auto-settle failed: ${err && err.message || err}`, 500, origin);
+  }
 }
 
 /**
@@ -3683,6 +3737,20 @@ function parseOddsToNum(ml) {
 }
 
 async function handlePickStats(request, env, origin) {
+  const { searchParams: statsParams } = new URL(request.url);
+  const d1EngineFilter = (statsParams.get("engine") || "").toLowerCase();
+  const d1DateFilter = statsParams.get("date") || null;
+  try {
+    if (await d1ReadsAreComplete(env)) {
+      const d1Stats = await computePickStatsFromD1(env, {
+        engineFilter: d1EngineFilter || null,
+        dateFilter: d1DateFilter,
+      });
+      if (d1Stats) return jsonOk(d1Stats, origin, d1DateFilter ? 60 : 300);
+    }
+  } catch (e) {
+    console.warn(`D1 picks/stats fallback to KV: ${e && e.message}`);
+  }
   if (!env.ENGINE_ACCURACY) {
     return jsonOk({ engines: {}, source: "unavailable" }, origin, 0);
   }
@@ -3968,12 +4036,23 @@ async function handlePickStats(request, env, origin) {
  * shows up as "pending", not as if it were never tracked at all).
  */
 async function handlePickHistory(request, env, origin) {
-  if (!env.ENGINE_ACCURACY) {
-    return jsonOk({ picks: [], total: 0 }, origin, 0);
-  }
   const { searchParams } = new URL(request.url);
   const engineFilter = (searchParams.get("engine") || "").toLowerCase();
   const limit = Math.min(parseInt(searchParams.get("limit"), 10) || 200, 500);
+  try {
+    if (await d1ReadsAreComplete(env)) {
+      const d1History = await computePickHistoryFromD1(env, {
+        engineFilter: engineFilter || null,
+        limit,
+      });
+      if (d1History) return jsonOk(d1History, origin, 0);
+    }
+  } catch (e) {
+    console.warn(`D1 picks/history fallback to KV: ${e && e.message}`);
+  }
+  if (!env.ENGINE_ACCURACY) {
+    return jsonOk({ picks: [], total: 0 }, origin, 0);
+  }
 
   const pickList = await env.ENGINE_ACCURACY.list({ prefix: "pick:", limit: 1000 });
   // v2.49.64: same subrequest-ceiling fix as handlePickStats -- this loop
@@ -4237,6 +4316,11 @@ async function handleStatus(request, env, origin) {
     probes,
     workerLatencyMs: Date.now() - startedAt,
   };
+  try {
+    body.foundation = await collectFoundationHealth(env, { track: env.DEFAULT_TRACK || "SAR" });
+  } catch (e) {
+    body.foundation = { status: "error", message: e && e.message };
+  }
   return jsonOk(body, origin, 0);
 }
 
@@ -4946,7 +5030,7 @@ export default {
     // v2.35.3: POST is now also accepted on /api/picks/log + /api/picks/settle
     // (engine-accuracy logging). All other paths reject POST at the guard.
     if (request.method === "POST") {
-      const postPaths = new Set(["/api/feedback", "/api/picks/log", "/api/picks/settle", "/api/beta-ping", "/api/beta-request", "/api/_admin/backfill", "/api/_admin/backfill-na"]);
+      const postPaths = new Set(["/api/feedback", "/api/picks/log", "/api/picks/settle", "/api/picks/auto-settle", "/api/beta-ping", "/api/beta-request", "/api/_admin/backfill", "/api/_admin/backfill-na"]);
       if (!postPaths.has(url.pathname)) {
         return jsonError("POST not allowed on this endpoint.", 405, origin);
       }
@@ -5065,6 +5149,8 @@ export default {
         return handlePickLog(request, env, origin);
       case "/api/picks/settle":
         return handlePickSettle(request, env, origin);
+      case "/api/picks/auto-settle":
+        return handlePickAutoSettle(request, env, origin);
       case "/api/picks/stats":
         return handlePickStats(request, env, origin);
       case "/api/picks/history":
@@ -5072,11 +5158,14 @@ export default {
 
       // ── Health check / root ───────────────────────────────────────────
       case "/":
-      case "/health":
+      case "/health": {
+        let foundation = null;
+        try { foundation = await collectFoundationHealth(env, { track: env.DEFAULT_TRACK || "SAR" }); }
+        catch (e) { foundation = { status: "error", message: e && e.message }; }
         return jsonOk(
           {
             service:      "ne-racing-proxy",
-            status:       "ok",
+            status:       (foundation && foundation.status === "degraded") ? "degraded" : "ok",
             dataSource,
             activeSources: {
               entries:  dataSource === "theracingapi" ? "theracingapi-na"   : "github-pages-static",
@@ -5087,6 +5176,7 @@ export default {
             defaultTrack: env.DEFAULT_TRACK || "AQU",
             staticEntriesPattern: `${STATIC_ENTRIES_BASE}/entries-{TRACK}-{DATE}.json`,
             scratchesFeed:        EQUIBASE_SCRATCHES_URL,
+            foundation,
             endpoints: [
               "/api/entries?track=AQU&date=YYYY-MM-DD",
               "/api/scratches?track=AQU&date=YYYY-MM-DD",
@@ -5105,12 +5195,14 @@ export default {
               "/api/d1/horse-stats/{NAME}?limit=50",
               "POST /api/picks/log",
               "POST /api/picks/settle",
+              "POST /api/picks/auto-settle",
               "/api/picks/stats?engine=v1|v2|baseline_ml",
             ],
           },
           origin,
           0
         );
+      }
 
       default:
         return jsonError(`Unknown route: ${pathname}`, 404, origin);
@@ -5172,17 +5264,10 @@ async function runScheduledWarm(event, env, ctx) {
             const cloned = resp.clone();
             const body = await cloned.json();
             if (body && Array.isArray(body.races) && body.races.length > 0) {
-              const r2Key = `entries/${track}-${date}.json`;
-              await env.ENTRIES_R2.put(r2Key, JSON.stringify(body), {
-                httpMetadata: { contentType: 'application/json' },
-                customMetadata: {
-                  track: track,
-                  date: date,
-                  warmedAt: new Date().toISOString(),
-                  raceCount: String(body.races.length),
-                },
-              });
-              log.push(`r2 ${track}/${date}: ${body.races.length} races`);
+              const archived = await archiveEntriesWarm(env, track, date, body);
+              log.push(`r2 ${track}/${date}: ${body.races.length} races, ${archived.runners} runners` +
+                (archived.snapshot ? `, snapshot ${archived.snapshot}` : '') +
+                (archived.preservedExistingRunners ? ', preserved prior runner snapshot' : ''));
             }
           } catch (e) {
             log.push(`r2 ${track}/${date} FAIL: ${e.message}`);
@@ -5212,6 +5297,29 @@ async function runScheduledWarm(event, env, ctx) {
         }
       } catch (e) {
         log.push(`trackstatus ${track}/${todayET} FAIL: ${e.message}`);
+      }
+    }
+  }
+
+  // Idempotent auto-settlement + runner/result join for yesterday and today.
+  // Safe to re-run: already-settled picks with the same grade are left alone.
+  const yesterdayMs = new Date(todayET + 'T12:00:00').getTime() - 86400000;
+  const yesterdayET = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(new Date(yesterdayMs));
+  for (const track of tracks) {
+    for (const date of [yesterdayET, todayET]) {
+      try {
+        const settled = await autoSettleFromArchive(env, track, date);
+        log.push(`settle ${track}/${date}: ${settled.settled} new, ${settled.alreadySettled} already, ${settled.skipped} skipped`);
+      } catch (e) {
+        log.push(`settle ${track}/${date} FAIL: ${e.message}`);
+      }
+      try {
+        const joined = await joinRunnersToResults(env, track, date);
+        if (joined.missingRunners) {
+          log.push(`ALERT ${track}/${date}: official results with zero archived runners`);
+        }
+      } catch (e) {
+        log.push(`join ${track}/${date} FAIL: ${e.message}`);
       }
     }
   }

@@ -21,7 +21,7 @@ const { transformEntriesToRaces, attachExpertPicks, buildLogPayloads } = require
 const { normalizeWorkerRace } = require('./backtest/load_corpus');
 const { gradePick } = require('./lib/pick_settlement');
 
-const DEFAULT_WORKER_URL = 'https://cloudflare-worker.jhwiv-online.workers.dev';
+const DEFAULT_WORKER_URL = process.env.RAILBIRD_WORKER_URL || 'https://cloudflare-worker.jhwiv-online.workers.dev';
 
 function parseArgs(argv) {
   const out = { track: 'SAR', date: null, workerUrl: DEFAULT_WORKER_URL };

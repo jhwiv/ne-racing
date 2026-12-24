@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * inline_scoring.js — Generates a browser-compatible IIFE bundle from
- * scripts/lib/scoring.js for inclusion in index.html.
+ * packages/scoring/index.js for inclusion in index.html and app.html.
  *
  * The PWA is a single-file HTML app (no module loader), so the scoring engine
  * has to live as a <script> block inside index.html. This tool produces that
@@ -24,9 +24,10 @@ const fs = require('fs');
 const path = require('path');
 
 const ROOT       = path.resolve(__dirname, '..', '..');
-const SOURCE     = path.join(ROOT, 'scripts', 'lib', 'scoring.js');
+const SOURCE     = path.join(ROOT, 'packages', 'scoring', 'index.js');
 const OUT        = path.join(ROOT, 'scripts', 'build', '_inlined_scoring.js');
 const INDEX_HTML = path.join(ROOT, 'index.html');
+const APP_HTML   = path.join(ROOT, 'app.html');
 
 const BEGIN_MARKER = '/* RAILBIRD_SCORING_INLINE_BEGIN */';
 const END_MARKER   = '/* RAILBIRD_SCORING_INLINE_END */';
@@ -47,7 +48,7 @@ function generate() {
 
   const out = [
     BEGIN_MARKER,
-    '/* RailbirdScoring — inlined from scripts/lib/scoring.js',
+    '/* RailbirdScoring — inlined from packages/scoring/index.js',
     ' * DO NOT EDIT THIS BLOCK BY HAND. Regenerate with:',
     ' *   node scripts/build/inline_scoring.js',
     ' */',
@@ -78,11 +79,26 @@ function main() {
     }
     const existing = html.slice(i, j + END_MARKER.length);
     if (existing.trim() !== block.trim()) {
-      console.error('Inlined block in index.html is out of date with scripts/lib/scoring.js.');
+      console.error('Inlined block in index.html is out of date with packages/scoring/index.js.');
       console.error('Run: node scripts/build/inline_scoring.js');
       process.exit(1);
     }
-    console.log('OK — index.html scoring block matches scripts/lib/scoring.js.');
+    if (fs.existsSync(APP_HTML)) {
+      const app = fs.readFileSync(APP_HTML, 'utf8');
+      const ai = app.indexOf(BEGIN_MARKER);
+      const aj = app.indexOf(END_MARKER);
+      if (ai === -1 || aj === -1) {
+        console.error('app.html does not contain a RailbirdScoring inline block.');
+        process.exit(1);
+      }
+      const appExisting = app.slice(ai, aj + END_MARKER.length);
+      if (appExisting.trim() !== block.trim()) {
+        console.error('Inlined block in app.html is out of date with packages/scoring/index.js.');
+        console.error('Run: node scripts/build/inline_scoring.js');
+        process.exit(1);
+      }
+    }
+    console.log('OK — index.html scoring block matches packages/scoring/index.js.');
     return;
   }
 
@@ -103,6 +119,21 @@ function main() {
     }
   } else {
     console.log('No scoring block in index.html yet — insert it manually using the markers.');
+  }
+
+  if (fs.existsSync(APP_HTML)) {
+    const app = fs.readFileSync(APP_HTML, 'utf8');
+    const ai = app.indexOf(BEGIN_MARKER);
+    const aj = app.indexOf(END_MARKER);
+    if (ai !== -1 && aj !== -1) {
+      const updatedApp = app.slice(0, ai) + block + app.slice(aj + END_MARKER.length);
+      if (updatedApp !== app) {
+        fs.writeFileSync(APP_HTML, updatedApp);
+        console.log('Updated app.html scoring block in place.');
+      } else {
+        console.log('app.html scoring block already current.');
+      }
+    }
   }
 }
 
