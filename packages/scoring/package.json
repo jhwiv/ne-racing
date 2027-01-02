@@ -1,0 +1,7 @@
+{
+  "name": "@railbird/scoring",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Canonical Railbird scoring engine. scripts/lib/scoring.js re-exports this module; index.html inlines it via scripts/build/inline_scoring.js.",
+  "main": "index.js"
+}
